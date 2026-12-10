@@ -20,6 +20,12 @@ processor_signature = Callable[[ACBSPackageInfo, int, str], None]
 pair_signature = tuple[fetcher_signature, processor_signature]
 generate_mode = False
 
+git_conf_env = {
+    'GIT_TERMINAL_PROMPT': '0',
+    'GIT_HTTP_LOW_SPEED_LIMIT': '1000',
+    'GIT_HTTP_LOW_SPEED_TIME': '20'
+}
+
 
 def fetch_source(info: list[ACBSSourceInfo], source_location: str, package_name: str) -> ACBSSourceInfo | None:
     logger.info('Fetching required source files...')
@@ -163,7 +169,7 @@ def blob_processor(package: ACBSPackageInfo, index: int, source_name: str) -> No
 
 def git_fetch(info: ACBSSourceInfo, source_location: str, name: str) -> ACBSSourceInfo | None:
     full_path = os.path.join(source_location, name)
-    env = {'GIT_TERMINAL_PROMPT': '0'}
+    env=git_conf_env
     for predefined in ['http_proxy', 'https_proxy']:
         if predefined in os.environ:
             env[predefined] = os.environ[predefined]
@@ -195,13 +201,25 @@ def git_processor(package: ACBSPackageInfo, index: int, source_name: str) -> Non
          'checkout', '-f', info.revision or ''])
     if info.submodule > 0:
         logger.info('Fetching submodules (if any)...')
+        env=git_conf_env
+        retry = 0
+        for predefined in ['http_proxy', 'https_proxy']:
+            if predefined in os.environ:
+                env[predefined] = os.environ[predefined]
         params = [
                 'git', '--git-dir', info.source_location, '--work-tree', checkout_location,
-                'submodule', 'update', '--init', '--filter=blob:none'
+                'submodule', 'update', '--init', '--filter=blob:none', '--jobs=4'
             ]
         if info.submodule == 2:
             params.append('--recursive')
-        subprocess.check_call(params, cwd=checkout_location)
+        while retry < 5:
+            retry += 1
+            try:
+                subprocess.check_call(params, cwd=checkout_location, env=env)
+            except Exception:
+                logger.exception("git submodule update error")
+                logger.warning(f'Retrying ({retry}/5)...')
+                continue
     if info.copy_repo:
         logger.info('Copying git folder...')
         shutil.copytree(info.source_location, os.path.join(checkout_location, '.git'))
